@@ -224,7 +224,9 @@ export function setupPlayerHandler(client) {
     });
 
     client.riffy.on('trackError', async (player, track, payload) => {
-        logger.error(`Track error in ${player.guildId} for "${track?.info?.title}":`, payload?.error || payload);
+        const reason = payload?.exception?.message || payload?.error || JSON.stringify(payload);
+        const cause = payload?.exception?.cause ? ` (${payload.exception.cause})` : '';
+        logger.error(`Track error in ${player.guildId} on node "${player.node?.name}" for "${track?.info?.title}": ${reason}${cause}`);
         const guildData = getGuildMusicData(player.guildId);
         if (guildData.playerChannelId) {
             const channel = client.channels.cache.get(guildData.playerChannelId);

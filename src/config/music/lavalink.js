@@ -19,10 +19,16 @@ function parseNodesFromEnv() {
 
     try {
         const parsed = JSON.parse(raw);
-        return Array.isArray(parsed) ? parsed : null;
+        if (Array.isArray(parsed)) {
+            return parsed;
+        }
     } catch {
-        return null;
+        // Reported below.
     }
+
+    // console, because this runs while modules are still loading.
+    console.warn('LAVALINK_NODES is set but is not a JSON array; using the nodes file instead.');
+    return null;
 }
 
 function parseNodesPayload(parsed) {
