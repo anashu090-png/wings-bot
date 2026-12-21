@@ -14,7 +14,8 @@ import {
 } from './musicEmbeds.js';
 import { refreshPlayerMessage } from './playerHandler.js';
 
-const YOUTUBE_URL_PATTERN = /(?:youtube\.com|youtu\.be)/i;
+const YOUTUBE_URL_PATTERN = /^(?:https?:\/\/)?(?:(?:www|m|music)\.)?(?:youtube\.com|youtu\.be)\//i;
+const NODE_LOAD_TIMEOUT_MS = 20_000;
 const PLAYER_CONNECT_TIMEOUT_MS = 12_000;
 
 function getConnectedLavalinkNodes(client) {
@@ -124,7 +125,38 @@ export function assertCanControl(member, player) {
     }
 }
 
-export async function ensurePlayer(client, interaction) {
+// Public Lavalink nodes differ on YouTube links: some fail, and some return only
+// the first few tracks of a playlist. Ask them all and keep the fullest answer.
+export async function resolveYouTubeUrl(client, url, requester) {
+    const attempts = await Promise.allSettled(
+        getConnectedLavalinkNodes(client).map((node) => {
+            let timer;
+            const timeout = new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error('Lavalink load timed out')), NODE_LOAD_TIMEOUT_MS);
+            });
+            return Promise.race([client.riffy.resolve({ query: url, requester, node }), timeout])
+                .then((result) => ({ result, node }))
+                .finally(() => clearTimeout(timer));
+        }),
+    );
+
+    const loaded = attempts
+        .filter((attempt) => attempt.status === 'fulfilled' && attempt.value.result.tracks?.length)
+        .map((attempt) => attempt.value)
+        .sort((a, b) => b.result.tracks.length - a.result.tracks.length);
+
+    if (!loaded.length) {
+        throw new TitanBotError(
+            'YouTube link failed to load',
+            ErrorTypes.USER_INPUT,
+            'Could not load that YouTube link. Check that the video or playlist is public or unlisted, then try again.',
+        );
+    }
+
+    return loaded[0];
+}
+
+export async function ensurePlayer(client, interaction, preferredNode = null) {
     assertRiffyAvailable(client);
     assertLavalinkNodeAvailable(client);
     assertInVoice(interaction.member);
@@ -134,12 +166,15 @@ export async function ensurePlayer(client, interaction) {
     let player = getPlayer(client, guildId);
 
     if (!player) {
-        player = client.riffy.createConnection({
+        const options = {
             guildId,
             voiceChannel: interaction.member.voice.channel.id,
             textChannel: interaction.channel.id,
             deaf: true,
-        });
+        };
+        player = preferredNode
+            ? client.riffy.createPlayer(preferredNode, options)
+            : client.riffy.createConnection(options);
         guildData.playerChannelId = interaction.channel.id;
     }
 
@@ -196,18 +231,24 @@ export async function joinVoiceChannel(client, interaction) {
 }
 
 export async function playQuery(client, interaction, query) {
-    if (YOUTUBE_URL_PATTERN.test(query)) {
-        throw new TitanBotError(
-            'YouTube URL blocked',
-            ErrorTypes.USER_INPUT,
-            'YouTube links are not supported. Try a song name instead.',
-        );
+    // Discord users often wrap links in <> to hide the preview.
+    let search = query.trim().replace(/^<(.*)>$/, '$1');
+    let youtube = null;
+
+    if (YOUTUBE_URL_PATTERN.test(search)) {
+        if (!/^https?:\/\//i.test(search)) {
+            search = `https://${search}`;
+        }
+        assertRiffyAvailable(client);
+        assertLavalinkNodeAvailable(client);
+        assertInVoice(interaction.member);
+        youtube = await resolveYouTubeUrl(client, search, interaction.user);
     }
 
-    const { player, guildData } = await ensurePlayer(client, interaction);
+    const { player, guildData } = await ensurePlayer(client, interaction, youtube?.node);
 
-    const result = await client.riffy.resolve({
-        query,
+    const result = youtube?.result ?? await client.riffy.resolve({
+        query: search,
         requester: interaction.user,
     });
 
