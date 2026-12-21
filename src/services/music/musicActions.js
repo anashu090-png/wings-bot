@@ -23,7 +23,12 @@ function getConnectedLavalinkNodes(client) {
         return [];
     }
 
-    return [...client.riffy.nodeMap.values()].filter((node) => node.connected);
+    // Least busy first. These are shared public servers, and Riffy's own default
+    // only counts the requests this bot has sent, not how loaded a server is.
+    const load = (node) => (node.stats?.playingPlayers || 0) / (node.stats?.cpu?.cores || 1);
+    return [...client.riffy.nodeMap.values()]
+        .filter((node) => node.connected)
+        .sort((a, b) => load(a) - load(b));
 }
 
 export function assertLavalinkNodeAvailable(client) {
@@ -172,9 +177,7 @@ export async function ensurePlayer(client, interaction, preferredNode = null) {
             textChannel: interaction.channel.id,
             deaf: true,
         };
-        player = preferredNode
-            ? client.riffy.createPlayer(preferredNode, options)
-            : client.riffy.createConnection(options);
+        player = client.riffy.createPlayer(preferredNode ?? getConnectedLavalinkNodes(client)[0], options);
         guildData.playerChannelId = interaction.channel.id;
     }
 
@@ -213,7 +216,8 @@ export async function joinVoiceChannel(client, interaction) {
     }
 
     if (!player) {
-        player = client.riffy.createConnection({
+        assertLavalinkNodeAvailable(client);
+        player = client.riffy.createPlayer(getConnectedLavalinkNodes(client)[0], {
             guildId,
             voiceChannel: channel.id,
             textChannel: interaction.channel.id,
